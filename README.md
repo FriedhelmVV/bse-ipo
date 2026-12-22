@@ -328,13 +328,21 @@ bse-ipo/
     - `tools/daily-update.cjs` 的 `--catch-up` 在「本市场日已成功」分支里，**先 `probeNew()` 再决定 SKIP**：有新股就照常跑完整五步并记日志「探测到 N 只新公告新股…立刻补跑一轮」，没有才 SKIP。探测失败（断网 / iFinD 抖动）一律按「没有新股」处理，**绝不阻断 SKIP**（`probe-new.cjs` 自己 catch 后 `exit 0`）。
     - `--explain-catch-up` 保持**只读**，不触发探测。
     - `build/verify.cjs` 第 `[12]` 段钉住 4 条：`probe-new.cjs` 存在、两边 `UNLISTED_QUERY` 一致、探测结果会写 `data/watch.json`、`--catch-up` 的 SKIP 分支里 `probeNew()` 必须在 `SKIP` 输出**之前**（顺序反了等于没修）。
+21. **表头里的「（单位：亿元）」「（单位：万股）」「（单位：万）」不许被 `normHeader()` 剥掉。** iFinD 对不同股票 / 区间会换单位，剥掉括号等于把单位丢了 —— 2026-12-22 事故：`920319.BJ` 天广实 的 `网上发行数量（单位：万股）` = `164.6761` 被当成 164 股，`成交额（单位：亿元）` = `5.1872` 被当成 5.1872 元，连锁算出 `totalFundYi = 0.47` 亿 → `plan.fundBaseYi = 0` → `verify.cjs` 报 `✗ 920319.BJ plan.fundBaseYi 非法: 0`，**从 2026-11-27 起每天 08:00 的更新全部卡在 verify**。
+    - `parseMdTables()` 把每个表头的 `/[（(]\s*单位\s*[:：]?\s*([^）)]*?)\s*[）)]/` 抽成 `headerUnits`，flush 时用 `Object.defineProperty(o, '__units', { value: units, enumerable: false })` 挂到每行（**不可枚举**：JSON 序列化不会把 `__units` 带出去）。键名要跟着**重名列改名**走（`营业收入` / `营业收入#2`）。
+    - 新增 `unitOf(row, header)` / `withUnit(row, header, v)`：把单位拼回 `'5.1872亿元'` / `'164.6761万股'` 再交给 `parseCnNumber`。
+    - 用在哪四处：`mapRow()` 里 `const rawUnit = unitOf(row, header); if (rawUnit && conv !== parseDate) raw = String(raw) + rawUnit;`；`mapPerfRows()` 的 `amount` / `volume` / `floatMktCap`；`parseValuationTable()` 的 `总市值`；`parseFinancials()` 的 `money()` / `ratio()`。
+    - **`indicators_params` 里的单位不可信**（表头写「亿元」它写「元」）—— 一律以表头为准。
+    - 财务还会给一条**整行空白的占位期**（如 `20261231`）：`parseFinancials()` 现在把「除 `date` 外全为 null」的行丢掉，否则 `trimFinancials()` 取最后 3 个年报时会把它留下，页面「财务趋势」表多出一行全是 `—`。
+    - `build/verify.cjs` 第 `[13]` 段用导出的 `parseMdTables` / `mapRow` / `mapPerfRows` / `parseFinancials` 做离线功能断言（亿元→元、万股→股、全空占位期丢弃），并查 `data/raw/920319.BJ.json` 的 `onlineIssueShares` 量级。
+    - 顺手修了一条旧账：`tools/fetch.cjs` 文件末尾原来有**两个 `module.exports`**，后一个短列表把前面的长列表整块覆盖，导致 `parseFinancials` / `parseValuationTable` / `parseCompanyFromInfo` 等根本导不出去 —— 已删掉短的那个。
 
 ### 交付前验收（照抄即可）
 
 ```bat
 set N=C:\Users\p\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\bin\node.exe
 %N% build\test-build-seed.cjs        :: 离线回归：派生公式 / status 三分法 / 四个时点（71 项，不联网）
-%N% build\verify.cjs                 :: 契约闸门：80 项，含内联 seed 与 ipo.json 顶层键逐项一致、自动更新自愈配置、新股发现通道（含白天新股探测）、四个时点、PE 步长
+%N% build\verify.cjs                 :: 契约闸门：88 项，含内联 seed 与 ipo.json 顶层键逐项一致、自动更新自愈配置、新股发现通道（含白天新股探测）、四个时点、PE 步长、表头单位
 %N% build\verify-real.cjs            :: 真实 93 条渲染：4 Tab 数值齐备 + 申购清单展开体五张卡 + 表格排序 + 四时点高亮（113 项，无头 Chrome）
 %N% build\verify-real.cjs --shot     :: 同上，并出 docs/shots/real-*.png
 %N% build\verify-boot.cjs            :: 外部数据加载/降级四条路径
