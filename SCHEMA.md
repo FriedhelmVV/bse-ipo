@@ -138,6 +138,19 @@ parse 后 `{ code:1, msg:'success', data:{ answer:'<markdown 表格>', indicator
 （`首发价格（单位：元）`、`换手率（单位：%）`），数值可能是 `1882.8万` / `9.8761亿` 中文量纲。
 成功判定：外层 `res.ok !== false` 且内层 `code === 1`。细节见 `docs/PROBE-FINDINGS.md` §7/§8。
 
+### 三·补二 表头单位（2026-12-22 起必须读）—— `（单位：亿元）` 不是装饰
+
+iFinD 的表头**会带单位、而且会随股票 / 区间改变**：`成交额` 可能是 `成交额（单位：元）`、`成交额（单位：亿元）`、`成交额（单位：万元）`；`网上发行数量` 可能是 `（单位：股）` 或 `（单位：万股）`。`normHeader()` 把括号整段剥掉，**单位就丢了**（单元格只有 `5.1872` / `164.6761`）。
+
+- `parseMdTables()` 用 `/[（(]\s*单位\s*[:：]?\s*([^）)]*?)\s*[）)]/` 把单位从**原始表头**抽进 `headerUnits`，flush 时以 `Object.defineProperty(o, '__units', { value: units, enumerable: false })` 挂在每行上（**不可枚举** → JSON 序列化不会带出 `__units`）。**键名要跟着重名列改名走**（`营业收入` / `营业收入#2`，否则后列的 `%` 会盖掉前列的 `亿元`）。
+- `unitOf(row, header)` / `withUnit(row, header, v)`：把单位拼回成 `'5.1872亿元'` / `'164.6761万股'` 再交给 `parseCnNumber` 解析成 `518720000` / `1646761`。
+- 必须走 `withUnit` 的四处：`mapRow()`（events / profile，`if (rawUnit && conv !== parseDate) raw = String(raw) + rawUnit;`）、`mapPerfRows()` 的 `amount` / `volume` / `floatMktCap`、`parseValuationTable()` 的 `总市值`、`parseFinancials()` 的 `money()` / `ratio()`。
+- **`indicators_params` 里的 `单位` 不可信**（实测表头写「亿元」它写「元」）→ 一律以表头为准。
+- 财务的「还没披露」期会多返回一条**整行空白**的占位（如 `20261231`）→ `parseFinancials()` 丢弃「除 `date` 外全为 null」的行，否则 `trimFinancials()` 取最后 3 个年报时会把它留下，页面「财务趋势」表多出一行全是 `—`。
+- 后果实例（2026-12-22 修复前）：`920319.BJ` 天广实 `onlineIssueShares = 164.6761`（应 **1,646,761 股**）→ `totalFundYi = 0.47` 亿 → `plan.fundBaseYi = 0`，每日 08:00 的更新从 **2026-11-27** 起卡在 `verify.cjs` 的 `✗ 920319.BJ plan.fundBaseYi 非法: 0`，站点停在 11-27。
+- `build/verify.cjs` 第 `[13]` 段是离线回归：用 `tools/fetch.cjs` 导出的 `parseMdTables` / `mapRow` / `mapPerfRows` / `parseFinancials` 断言 亿元→元、万股→股、占位期丢弃，并查 `data/raw/920319.BJ.json` 的 `onlineIssueShares` 量级。
+- 顺带：`tools/fetch.cjs` 末尾曾有两个 `module.exports`（短的在后，把前面的完整导出整块覆盖）—— 已删掉短的，现在 `parseFinancials` / `parseValuationTable` / `parseCompanyFromInfo` 等都能 `require` 到。
+
 ## 四、成品：`window.BSE_IPO`（= `data/ipo.json`）
 
 ```jsonc
